@@ -1,0 +1,483 @@
+---
+${h?"...":`status: "To do"
+empresa: "${e}"
+project: "${s}"
+due: ${l}
+${m}google_task_id: "${d||""}"
+adjuntos: []
+descripcion: ""`}
+---
+
+# ${r}
+
+> [!abstract]+ \u{1F4CA} Gesti\xF3n de Tarea
+> **\u{1F3E2} Empresa:** \`=this.empresa\` | **\u{1F4C1} Proyecto:** \`=this.project\`
+> **\u{1F4C5} Vencimiento:** \`$= const dueRaw = dv.current().due; let dateVisual = "Sin fecha"; let dateMachine = null; if (dueRaw) { if (dueRaw.toFormat) { dateVisual = dueRaw.toFormat("dd-MM-yyyy HH:mm"); dateMachine = dueRaw.toFormat("yyyy-MM-dd'T'HH:mm"); } else { dateVisual = String(dueRaw).replace("T", " "); dateMachine = String(dueRaw); } } const span = dv.el("span", dateVisual, {attr: {style: "cursor: pointer; color: var(--text-accent); font-weight: bold;"}}); span.onclick = () => { const i = document.createElement("input"); span.replaceWith(i); const fp = window.flatpickr(i, { enableTime: true, dateFormat: "Y-m-d\\\\TH:i", altInput: true, altFormat: "d-m-Y H:i", time_24hr: true, defaultDate: dateMachine, locale: { firstDayOfWeek: 1, weekdays: { shorthand: ["Dom", "Lun", "Mar", "Mi\xE9", "Jue", "Vie", "S\xE1b"], longhand: ["Domingo", "Lunes", "Martes", "Mi\xE9rcoles", "Jueves", "Viernes", "S\xE1bado"] }, months: { shorthand: ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"], longhand: ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"] } }, onClose: async (sel, dateStr, inst) => { inst.destroy(); if(dateStr && dateStr !== dateMachine) { await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), fm => fm.due = dateStr); fetch("https://n8n.eainfospa.cl/webhook/syncgtask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ taskName: dv.current().file.name, dueDate: dateStr, googleTaskId: dv.current().google_task_id, action: "update" }) }); new Notice("\u2705 Vencimiento actualizado"); return; } i.replaceWith(span); } }); setTimeout(() => fp.open(), 50); };\`
+> **\u{1F4CE} Adjuntos:** \`=this.adjuntos\`
+> 
+> ---
+> **\u{1F6E0} Controles de Tarea:**
+> \`\`\`dataviewjs
+> const file = app.vault.getAbstractFileByPath(dv.current().file.path);
+> let realStatus = dv.current().status;
+> const empresa = dv.current().empresa || "General";
+> const proyecto = dv.current().project;
+> 
+> const ui = dv.container;
+> ui.style.display = "flex";
+> ui.style.flexWrap = "wrap";
+> ui.style.gap = "10px";
+> ui.style.alignItems = "center";
+> 
+> // --- SELECTOR DE ESTADO ---
+> const select = document.createElement('select');
+> const estados = ["To do", "En Curso", "Atrasada", "Completada"];
+> estados.forEach(est => {
+>     const opt = document.createElement('option');
+>     opt.value = est;
+>     opt.text = est;
+>     if (est === realStatus) opt.selected = true;
+>     select.appendChild(opt);
+> });
+> select.onchange = async () => {
+>     const nuevoEstado = select.value;
+>     const subtasks = dv.pages().where(p => p.parent_task === dv.current().file.name);
+>     const hasPending = subtasks.some(st => st.status !== "Completada");
+>     if (nuevoEstado === "Completada" && hasPending) {
+>         new Notice("\\u274C No puedes completar la tarea si hay subtareas pendientes.");
+>         select.value = realStatus;
+>         return;
+>     }
+>     await app.fileManager.processFrontMatter(file, (fm) => { fm.status = nuevoEstado; });
+>     const payload = {
+>         taskName: dv.current().file.name,
+>         status: nuevoEstado,
+>         googleTaskId: dv.current().google_task_id,
+>         action: "update" 
+>     };
+>     try {
+>         await requestUrl({
+>             url: "https://n8n.eainfospa.cl/webhook/syncgtask",
+>             method: 'POST',
+>             contentType: 'application/json',
+>             body: JSON.stringify(payload)
+>         });
+>         new Notice("\\u2705 Google Calendar actualizado");
+>     } catch (e) { console.error(e); }
+> };
+> ui.appendChild(select);
+> 
+> // --- BOT\xD3N ADJUNTAR ---
+> const btnAttach = document.createElement('button');
+> btnAttach.innerText = "\u{1F4CE} Adjuntar";
+> btnAttach.onclick = () => {
+>     const input = document.createElement('input');
+>     input.type = 'file';
+>     input.multiple = true;
+>     input.onchange = async () => {
+>         const fecha = window.moment().format("DD-MM-YYYY");
+>         const nombreCarpeta = dv.current().file.name + " - " + fecha;
+>         const rutaBaseArchivos = \`Trabajo/Proyectos/\${empresa}/\${proyecto}/Archivos\`;
+>         const rutaArchivos = \`\${rutaBaseArchivos}/\${nombreCarpeta}\`;
+>         
+>         const asegurarCarpeta = async (ruta) => {
+>             if (!app.vault.getAbstractFileByPath(ruta)) {
+>                 await app.vault.createFolder(ruta);
+>             }
+>         };
+>         
+>         for (const f of input.files) {
+>             const reader = new FileReader();
+>             reader.onload = async (e) => {
+>                 const arrayBuffer = e.target.result;
+>                 const destPath = \`\${rutaArchivos}/\${f.name}\`;
+>                 try {
+>                     // Aseguramos que existan las carpetas justo antes de guardar
+>                     await asegurarCarpeta("Trabajo");
+>                     await asegurarCarpeta("Trabajo/Proyectos");
+>                     await asegurarCarpeta(\`Trabajo/Proyectos/\${empresa}\`);
+>                     await asegurarCarpeta(\`Trabajo/Proyectos/\${empresa}/\${proyecto}\`);
+>                     await asegurarCarpeta(rutaBaseArchivos);
+>                     await asegurarCarpeta(rutaArchivos);
+>                     
+>                     // Guardar el archivo en la b\xF3veda
+>                     await app.vault.createBinary(destPath, arrayBuffer);
+>                     // A\xF1adir el enlace al frontmatter
+>                     await app.fileManager.processFrontMatter(file, (fm) => {
+>                         if (!fm.adjuntos) fm.adjuntos = [];
+>                         fm.adjuntos.push(\`[[\${f.name}]]\`);
+>                     });
+>                     new Notice(\`\\u2705 \${f.name} adjuntado\`);
+>                 } catch (err) {
+>                     new Notice("\\u274C El archivo ya existe o la ruta es incorrecta");
+>                 }
+>             };
+>             reader.readAsArrayBuffer(f);
+>         }
+>     };
+>     input.click();
+> };
+> ui.appendChild(btnAttach);
+> 
+> // --- BOT\xD3N ELIMINAR (Papelera) ---
+> const btnDelete = document.createElement('button');
+> btnDelete.innerText = "\u{1F5D1}";
+> btnDelete.style.color = "var(--text-error)";
+> btnDelete.onclick = async () => {
+>     if (!confirm("\xBFEliminar tarea?")) return;
+>     const payload = { googleTaskId: dv.current().google_task_id, action: "delete" };
+>     try {
+>         await requestUrl({
+>             url: "https://n8n.eainfospa.cl/webhook/syncgtask",
+>             method: 'POST',
+>             contentType: 'application/json',
+>             body: JSON.stringify(payload)
+>         });
+>         new Notice("\u{1F5D1} Eliminada de Calendar");
+>         setTimeout(async () => { await app.vault.trash(file, true); }, 300);
+>     } catch (e) { new Notice("\\u274C Error"); }
+> };
+> ui.appendChild(btnDelete);
+> 
+> // --- ENLACE A GOOGLE CALENDAR ---
+> const gId = dv.current().google_task_id;
+> if (gId) {
+>     const btnCalendar = document.createElement('a');
+>     btnCalendar.href = \`https://calendar.google.com/calendar/u/0/r/search?q=\${encodeURIComponent(dv.current().file.name)}\`;
+>     btnCalendar.innerText = "\u{1F4CC} Ver en Google Calendar";
+>     btnCalendar.target = "_blank";
+>     btnCalendar.style.display = "inline-block";
+>     btnCalendar.style.marginLeft = "auto";
+>     btnCalendar.style.padding = "5px 10px";
+>     btnCalendar.style.backgroundColor = "var(--interactive-accent)";
+>     btnCalendar.style.color = "var(--text-on-accent)";
+>     btnCalendar.style.textDecoration = "none";
+>     btnCalendar.style.borderRadius = "4px";
+>     ui.appendChild(btnCalendar);
+> }
+> \`\`\`
+> 
+> ---
+> ---
+> \`\`\`dataviewjs
+> const ui = dv.container;
+> const descText = dv.current().descripcion || "(Sin descripci\xF3n. Haz clic en Editar para a\xF1adir una...)";
+> 
+> const headerDiv = ui.createEl("div");
+> headerDiv.style.display = "flex";
+> headerDiv.style.justifyContent = "space-between";
+> headerDiv.style.alignItems = "center";
+> headerDiv.style.marginBottom = "10px";
+> 
+> const title = headerDiv.createEl("h3", { text: "\u{1F5D2} Descripci\xF3n" });
+> title.style.margin = "0";
+> 
+> const btnEdit = headerDiv.createEl("button", { text: "\\u270F Editar" });
+> btnEdit.style.fontSize = "0.8em";
+> btnEdit.style.padding = "4px 10px";
+> 
+> const displayDiv = ui.createEl("div");
+> const textP = displayDiv.createEl("div");
+> textP.style.marginTop = "5px";
+> const { MarkdownRenderer } = require("obsidian");
+> MarkdownRenderer.renderMarkdown(descText, textP, dv.current().file.path, dv.component);
+> 
+> const editDiv = ui.createEl("div");
+> editDiv.style.display = "none";
+> editDiv.style.flexDirection = "column";
+> editDiv.style.gap = "8px";
+> 
+> // --- BARRA DE HERRAMIENTAS DE DESCRIPCI\xD3N ---
+> const dToolbar = editDiv.createEl("div");
+> dToolbar.style.display = "flex";
+> dToolbar.style.flexWrap = "wrap";
+> dToolbar.style.gap = "5px";
+> 
+> const textarea = editDiv.createEl("textarea");
+> textarea.value = dv.current().descripcion || "";
+> textarea.style.width = "100%";
+> textarea.style.minHeight = "120px";
+> textarea.style.padding = "10px";
+> textarea.style.backgroundColor = "var(--background-modifier-form-field)";
+> textarea.style.border = "1px solid var(--background-modifier-border)";
+> textarea.style.borderRadius = "5px";
+> 
+> const insertDText = (before, after = "") => {
+>     const start = textarea.selectionStart; const end = textarea.selectionEnd;
+>     const sel = textarea.value.substring(start, end);
+>     textarea.value = textarea.value.substring(0, start) + before + sel + after + textarea.value.substring(end);
+>     textarea.focus(); textarea.setSelectionRange(start + before.length, start + before.length + sel.length);
+> };
+> 
+> textarea.addEventListener("paste", (e) => {
+>     const text = e.clipboardData.getData("text/plain");
+>     if(text.includes("\\	")){
+>         e.preventDefault();
+>         const rows = text.replace(/\\r/g, "").trim().split("\\n");
+>         let md = "\\n" + rows.map((r,i) => "| " + r.split("\\t").join(" | ") + " |\\n" + (i===0 ? "| " + r.split("\\t").map(()=>"---").join(" | ") + " |\\n" : "")).join("");\n>         insertDText(md);\n>     }\n> });\n> \n> const createDBtn = (htmlIcon, title, onClick) => {\n>     const b = document.createElement(\'button\');\n>     b.innerHTML = htmlIcon; \n>     b.title = title;\n>     b.style.cursor = "pointer";\>     b.style.padding = "4px 8px";
+>     b.style.backgroundColor = "var(--background-secondary)";
+>     b.style.border = "1px solid var(--background-modifier-border)";
+>     b.style.borderRadius = "4px";
+>     b.onclick = onClick;
+>     return b;
+> };
+> 
+> const showTableGenD = (tBar, insertFn) => {\n>     if(document.getElementById('t-gen-d')) return;\n>     const c = document.createElement('div'); c.id = 't-gen-d';\n>     c.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:10px;border:1px solid var(--background-modifier-border);border-radius:4px;margin-bottom:5px;background:var(--background-secondary);width:100%';\n>     const ctrl = document.createElement('div'); ctrl.style.cssText = 'display:flex;gap:5px';\n>     let r = 2, cols = 2;\n>     const btn = (t, fn, bg) => { const b = document.createElement('button'); b.innerText = t; b.onclick = fn; if(bg) {b.style.background=bg; b.style.color='white';} return b; };\n>     const tCont = document.createElement('div'); tCont.style.overflowX = 'auto';\n>     const draw = () => {\n>         tCont.innerHTML = ''; const t = document.createElement('table'); t.style.width = '100%';\n>         for(let i=0; i<r; i++){\n>             const tr = document.createElement('tr');\n>             for(let j=0; j<cols; j++){\n>                 const td = document.createElement(i===0?'th':'td'); td.style.border='1px solid var(--background-modifier-border)';\n>                 const inp = document.createElement('input'); inp.style.width='100%'; inp.style.background='transparent'; inp.style.border='none';\n>                 inp.dataset.r=i; inp.dataset.c=j; if(i===0) inp.placeholder='Col '+(j+1);\n>                 td.appendChild(inp); tr.appendChild(td);\n>             }\n>             t.appendChild(tr);\n>         }\n>         tCont.appendChild(t);\n>     };\n>     ctrl.append(btn('+ Fila', () => {r++; draw();}), btn('+ Col', () => {cols++; draw();}), btn('\u2705 Insertar', () => {\n>         let md = '\\n';\n>         for(let i=0; i<r; i++){\n>             let rt = '|';\n>             for(let j=0; j<cols; j++) rt += ' ' + (c.querySelector('input[data-r="'+i+'"][data-c="'+j+'"]').value.trim() || ' ') + ' |';\n>             md += rt + '\\n' + (i===0 ? '|' + Array(cols).fill(' --- |').join('') + '\\n' : '');\n>         }\n>         insertFn(md); c.remove();\n>     }, 'var(--interactive-accent)'), btn('\u274C', () => c.remove()));\n>     c.append(ctrl, tCont); draw(); tBar.parentNode.insertBefore(c, tBar.nextSibling);\n> };\n     const btnCancel = document.createElement('button'); btnCancel.innerText = '\u2716';\n>     btnCancel.onclick = () => pContainer.remove();\n>     pContainer.appendChild(document.createTextNode('Filas:')); pContainer.appendChild(iRows);\n>     pContainer.appendChild(document.createTextNode('Cols:')); pContainer.appendChild(iCols);\n>     pContainer.appendChild(btnOk); pContainer.appendChild(btnCancel);\n>     toolbar.parentNode.insertBefore(pContainer, toolbar.nextSibling);\n> };\> dToolbar.appendChild(createDBtn("<b>B</b>", "Negrita", () => insertDText("**", "**")));
+> dToolbar.appendChild(createDBtn("<i>I</i>", "Cursiva", () => insertDText("*", "*")));
+> dToolbar.appendChild(createDBtn("<s>S</s>", "Tachado", () => insertDText("~~", "~~")));
+> dToolbar.appendChild(createDBtn("<u>H</u>", "Resaltado", () => insertDText("==", "==")));
+> dToolbar.appendChild(createDBtn("&lt;/&gt;", "C\xF3digo", () => insertDText("\`", "\`")));
+> dToolbar.appendChild(createDBtn("\\u275D", "Cita", () => insertDText("> ", "")));
+> dToolbar.appendChild(createDBtn("\\u2022", "Lista", () => insertDText("- ", "")));
+> dToolbar.appendChild(createDBtn("\\u2611", "Checklist", () => insertDText("- [ ] ", "")));
+> dToolbar.appendChild(createDBtn("\\u25A6", "Tabla", () => showTableGenD(dToolbar, insertDText)));
+> 
+> const btnLinkD = createDBtn("\u{1F517}", "Enlace URL", () => {
+>     if (document.getElementById('link-prompt-d-ui')) return;
+>     const pContainer = document.createElement("div");
+>     pContainer.id = 'link-prompt-d-ui';
+>     pContainer.style.display = "flex";
+>     pContainer.style.gap = "5px";
+>     pContainer.style.width = "100%";
+>     pContainer.style.marginBottom = "5px";
+>     const iUrl = document.createElement("input");
+>     iUrl.placeholder = "URL (https://...)";
+>     iUrl.style.flex = "1";
+>     const iText = document.createElement("input");
+>     iText.placeholder = "Texto a mostrar";
+>     iText.style.flex = "1";
+>     const btnOk = document.createElement("button");
+>     btnOk.innerText = "Insertar";
+>     btnOk.onclick = () => {
+>         if(iUrl.value) insertDText("[" + (iText.value || "Enlace") + "](" + iUrl.value + ")");
+>         pContainer.remove();
+>     };
+>     const btnCancel = document.createElement("button");
+>     btnCancel.innerText = "\\u2716";
+>     btnCancel.onclick = () => pContainer.remove();
+>     pContainer.appendChild(iUrl); pContainer.appendChild(iText); pContainer.appendChild(btnOk); pContainer.appendChild(btnCancel);
+>     dToolbar.parentNode.insertBefore(pContainer, textarea);
+> });
+> dToolbar.appendChild(btnLinkD);
+> 
+> const btnAttachD = createDBtn("\u{1F4CE}", "Adjuntar Archivo al Proyecto", () => {
+>     const fileInput = document.createElement('input');
+>     fileInput.type = 'file';
+>     fileInput.multiple = true;
+>     fileInput.onchange = async () => {
+>         const empresa = dv.current().empresa || "General";
+>         const proyecto = dv.current().proyecto || dv.current().project;
+>         const fecha = window.moment().format("DD-MM-YYYY");
+>         const subCarpeta = dv.current().file.name + " - " + fecha;
+>         let folderPath = "Trabajo/Proyectos";
+>         if (proyecto) {
+>             folderPath = \`Trabajo/Proyectos/\${empresa}/\${proyecto}/Archivos/\${subCarpeta}\`;
+>         }
+>         const asegurarCarpeta = async (ruta) => {
+>             if (!app.vault.getAbstractFileByPath(ruta)) {
+>                 await app.vault.createFolder(ruta);
+>             }
+>         };
+>         for (const f of fileInput.files) {
+>             const reader = new FileReader();
+>             reader.onload = async (e) => {
+>                 const arrayBuffer = e.target.result;
+>                 const destPath = folderPath + '/' + f.name;
+>                 try {
+>                     if (proyecto) {
+>                         await asegurarCarpeta("Trabajo");
+>                         await asegurarCarpeta("Trabajo/Proyectos");
+>                         await asegurarCarpeta(\`Trabajo/Proyectos/\${empresa}\`);
+>                         await asegurarCarpeta(\`Trabajo/Proyectos/\${empresa}/\${proyecto}\`);
+>                         await asegurarCarpeta(\`Trabajo/Proyectos/\${empresa}/\${proyecto}/Archivos\`);
+>                         await asegurarCarpeta(folderPath);
+>                     }
+>                     await app.vault.createBinary(destPath, arrayBuffer);
+>                     insertDText("[[" + f.name + "]] ");
+>                     new Notice("\\u2705 " + f.name + " guardado en Archivos");
+>                 } catch (err) {
+>                     insertDText("[[" + f.name + "]] ");
+>                     new Notice("\\u26A0 El archivo ya existe, pero ha sido enlazado.");
+>                 }
+>             };
+>             reader.readAsArrayBuffer(f);
+>         }
+>     };
+>     fileInput.click();
+> });
+> dToolbar.appendChild(btnAttachD);
+> 
+> const btnSave = document.createElement("button");
+> btnSave.innerText = "\u{1F4BE} Guardar";
+> btnSave.style.marginLeft = "auto";
+> btnSave.style.backgroundColor = "var(--interactive-accent)";
+> btnSave.style.color = "var(--text-on-accent)";
+> btnSave.style.border = "none";
+> btnSave.style.padding = "4px 12px";
+> btnSave.style.borderRadius = "4px";
+> btnSave.style.cursor = "pointer";
+> dToolbar.appendChild(btnSave);
+> 
+> btnEdit.onclick = () => {
+>     displayDiv.style.display = "none";
+>     editDiv.style.display = "flex";
+> };
+> 
+> btnSave.onclick = async () => {
+>     const newVal = textarea.value;
+>     await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), fm => fm.descripcion = newVal);
+>     textP.innerHTML = "";
+>     MarkdownRenderer.renderMarkdown(newVal || "(Sin descripci\xF3n)", textP, dv.current().file.path, dv.component);
+>     editDiv.style.display = "none";
+>     displayDiv.style.display = "block";
+> };
+> \`\`\`
+> ---
+> 
+> ## 🗂️ Subtareas
+> \`\`\`dataviewjs
+> const ui = dv.container;
+> ui.style.marginTop = "10px";
+> 
+> const subtasks = dv.pages().where(p => p.parent_task === dv.current().file.name);
+> 
+> if (subtasks.length > 0) {
+>     const list = ui.createEl("div");
+>     list.style.display = "flex";
+>     list.style.flexDirection = "column";
+>     list.style.gap = "8px";
+>     list.style.marginBottom = "15px";
+>     
+>     for (let st of subtasks) {
+>         const row = list.createEl("div");
+>         row.style.display = "flex";
+>         row.style.alignItems = "center";
+>         row.style.gap = "10px";
+>         
+>         const text = row.createEl("span");
+>         text.innerHTML = '<a class="internal-link" data-href="' + st.file.name + '" href="' + st.file.name + '">' + st.file.name + '</a> - <b>' + st.status + '</b>';
+>         text.style.fontSize = "1.1em";
+>         if (st.status === "Completada") {
+>             text.style.textDecoration = "line-through";
+>             text.style.opacity = "0.7";
+>         }
+>     }
+> } else {
+>     const p = ui.createEl("p", {text: "No hay subtareas registradas."});
+>     p.style.fontStyle = "italic";
+>     p.style.color = "var(--text-muted)";
+> }
+> 
+> const btnAdd = document.createElement('button');
+> btnAdd.innerText = "\\u2795 Crear Subtarea Nueva";
+> btnAdd.style.padding = "8px 16px";
+> btnAdd.style.backgroundColor = "var(--interactive-accent)";
+> btnAdd.style.color = "var(--text-on-accent)";
+> btnAdd.style.border = "none";
+> btnAdd.style.borderRadius = "5px";
+> btnAdd.style.cursor = "pointer";
+> btnAdd.style.marginTop = "10px";
+> 
+> btnAdd.onclick = () => {
+>     app.commands.executeCommandById("mi-gestor-tareas:crear-subtarea-tarea-actual");
+> };
+> 
+> ui.appendChild(btnAdd);
+> \`\`\`
+> 
+> ---
+> 
+> ## \u{1F4AC} Comentarios
+> \`\`\`dataviewjs
+> const ui = dv.container;
+> 
+> // --- BARRA DE HERRAMIENTAS AVANZADA ---
+> const toolbar = document.createElement('div');
+> toolbar.style.display = "flex";
+> toolbar.style.flexWrap = "wrap"; 
+> toolbar.style.gap = "5px";
+> toolbar.style.marginBottom = "8px";
+> 
+> const input = document.createElement('textarea');
+> input.placeholder = "Escribe un nuevo comentario...";
+> input.style.width = "100%";
+> input.style.minHeight = "80px";
+> input.style.marginBottom = "10px";
+> input.style.padding = "10px";
+> input.style.backgroundColor = "var(--background-modifier-form-field)";
+> input.style.border = "1px solid var(--background-modifier-border)";
+> input.style.borderRadius = "5px";
+> 
+> const insertText = (before, after = "") => {
+>     const start = input.selectionStart;
+>     const end = input.selectionEnd;
+>     const selectedText = input.value.substring(start, end);
+>     const newText = before + selectedText + after;
+>     input.value = input.value.substring(0, start) + newText + input.value.substring(end);
+>     input.focus();
+>     input.setSelectionRange(start + before.length, start + before.length + selectedText.length);
+> };
+> 
+> input.addEventListener("paste", (e) => {
+>     const text = e.clipboardData.getData("text/plain");
+>     if(text.includes("\\	")){
+>         e.preventDefault();
+>         const rows = text.replace(/\\r/g, "").trim().split("\\n");
+>         let md = "\\n" + rows.map((r,i) => "| " + r.split("\\t").join(" | ") + " |\\n" + (i===0 ? "| " + r.split("\\t").map(()=>"---").join(" | ") + " |\\n" : "")).join("");\n>         insertText(md);\n>     }\n> });\n> \n> const createBtn = (htmlIcon, title, onClick) => {\n>     const b = document.createElement(\'button\');\n>     b.innerHTML = htmlIcon; \n>     b.title = title;\n>     b.style.cursor = "pointer";\\n> const showTableGenC = (tBar, insertFn) => {\n>     if(document.getElementById('t-gen-c')) return;\n>     const c = document.createElement('div'); c.id = 't-gen-c';\n>     c.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:10px;border:1px solid var(--background-modifier-border);border-radius:4px;margin-bottom:5px;background:var(--background-secondary);width:100%';\n>     const ctrl = document.createElement('div'); ctrl.style.cssText = 'display:flex;gap:5px';\n>     let r = 2, cols = 2;\n>     const btn = (t, fn, bg) => { const b = document.createElement('button'); b.innerText = t; b.onclick = fn; if(bg) {b.style.background=bg; b.style.color='white';} return b; };\n>     const tCont = document.createElement('div'); tCont.style.overflowX = 'auto';\n>     const draw = () => {\n>         tCont.innerHTML = ''; const t = document.createElement('table'); t.style.width = '100%';\n>         for(let i=0; i<r; i++){\n>             const tr = document.createElement('tr');\n>             for(let j=0; j<cols; j++){\n>                 const td = document.createElement(i===0?'th':'td'); td.style.border='1px solid var(--background-modifier-border)';\n>                 const inp = document.createElement('input'); inp.style.width='100%'; inp.style.background='transparent'; inp.style.border='none';\n>                 inp.dataset.r=i; inp.dataset.c=j; if(i===0) inp.placeholder='Col '+(j+1);\n>                 td.appendChild(inp); tr.appendChild(td);\n>             }\n>             t.appendChild(tr);\n>         }\n>         tCont.appendChild(t);\n>     };\n>     ctrl.append(btn('+ Fila', () => {r++; draw();}), btn('+ Col', () => {cols++; draw();}), btn('\u2705 Insertar', () => {\n>         let md = '\\n';\n>         for(let i=0; i<r; i++){\n>             let rt = '|';\n>             for(let j=0; j<cols; j++) rt += ' ' + (c.querySelector('input[data-r="'+i+'"][data-c="'+j+'"]').value.trim() || ' ') + ' |';\n>             md += rt + '\\n' + (i===0 ? '|' + Array(cols).fill(' --- |').join('') + '\\n' : '');\n>         }\n>         insertFn(md); c.remove();\n>     }, 'var(--interactive-accent)'), btn('\u274C', () => c.remove()));\n>     c.append(ctrl, tCont); draw(); tBar.parentNode.insertBefore(c, tBar.nextSibling);\n> };\n     const btnCancel = document.createElement('button'); btnCancel.innerText = '\u2716';\n>     btnCancel.onclick = () => pContainer.remove();\n>     pContainer.appendChild(document.createTextNode('Filas:')); pContainer.appendChild(iRows);\n>     pContainer.appendChild(document.createTextNode('Cols:')); pContainer.appendChild(iCols);\n>     pContainer.appendChild(btnOk); pContainer.appendChild(btnCancel);\n>     toolbar.parentNode.insertBefore(pContainer, toolbar.nextSibling);\n> };\>     b.style.padding = "4px 8px";
+>     b.style.backgroundColor = "var(--background-secondary)";
+>     b.style.border = "1px solid var(--background-modifier-border)";
+>     b.style.borderRadius = "4px";
+>     b.onclick = onClick;
+>     return b;
+> };
+> 
+> toolbar.appendChild(createBtn("<b>B</b>", "Negrita", () => insertText("**", "**")));
+> toolbar.appendChild(createBtn("<i>I</i>", "Cursiva", () => insertText("*", "*")));
+> toolbar.appendChild(createBtn("<s>S</s>", "Tachado", () => insertText("~~", "~~")));
+> toolbar.appendChild(createBtn("<u>H</u>", "Resaltado", () => insertText("==", "==")));
+> toolbar.appendChild(createBtn("&lt;/&gt;", "C\xF3digo", () => insertText("\`", "\`")));
+> toolbar.appendChild(createBtn("\\u275D", "Cita", () => insertText("> ", "")));
+> toolbar.appendChild(createBtn("\\u2022", "Lista", () => insertText("- ", "")));
+> toolbar.appendChild(createBtn("\\u2611", "Checklist", () => insertText("- [ ] ", "")));
+> toolbar.appendChild(createBtn("\\u25A6", "Tabla", () => showTableGenC(toolbar, insertText)));
+> 
+> const btnLink = createBtn("\u{1F517}", "Enlace URL", () => {
+>     if (document.getElementById('link-prompt-ui')) return;
+>     const pContainer = document.createElement("div");
+>     pContainer.id = 'link-prompt-ui';
+>     pContainer.style.display = "flex";
+>     pContainer.style.gap = "5px";
+>     pContainer.style.width = "100%";
+>     pContainer.style.marginBottom = "5px";
+>     const iUrl = document.createElement("input");
+>     iUrl.placeholder = "URL (https://...)";
+>     iUrl.style.flex = "1";
+>     const iText = document.createElement("input");
+>     iText.placeholder = "Texto a mostrar";
+>     iText.style.flex = "1";
+>     const btnOk = document.createElement("button");
+>     btnOk.innerText = "Insertar";
+>     btnOk.onclick = () => {
+>         if(iUrl.value) insertText("[" + (iText.value || "Enlace") + "](" + iUrl.value + ")");
+>         pContainer.remove();
+>     };
+>     const btnCancel = document.createElement("button");
+>     btnCancel.innerText = "\\u2716";
+>     btnCancel.onclick = () => pContainer.remove();
+>     pContainer.appendChild(iUrl); pContainer.appendChild(iText); pContainer.appendChild(btnOk); pContainer.appendChild(btnCancel);
+>     toolbar.parentNode.insertBefore(pContainer, input);
+> });
+> toolbar.appendChild(btnLink);
+> 
+> const btnAttach = createBtn("\u{1F4CE}", "Adjuntar Archivo al Proyecto", () => {
+>     const fileInput = document.createElement('input');
+>     fileInput.type = 'file';
+>     fileInput.multiple = true;
+>     fileInput.onchange = async () => {
+>         const empresa = dv.current().empresa || "General";
+>         const proyecto = dv.current().proyecto || dv.current().project;
+>         const fecha = window.moment().format("DD-MM-YYYY");
+>         const subCarpeta = dv.current().file.name + " - " + fecha;
+>         let folderPath = "Trabajo/Proyectos";
+>         if (proyecto) {
+>             folderPath = \`Trabajo/Proyectos/\${empresa}/\${proyecto}/Archivos/\${subCarpeta}\
