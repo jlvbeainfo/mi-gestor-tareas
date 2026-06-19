@@ -8,9 +8,13 @@ export class TaskModal extends Modal {
     projectDataListEl: HTMLElement;
 
     prefilled?: { empresa: string, project: string };
+    isSubtask: boolean;
+    parentGoogleTaskId: string | null;
 
-    constructor(app: App, estructura: Record<string, string[]>, onSubmit: (name: string, due: string, project: string, empresa: string, googleTaskId: string | null) => void, prefilled?: { empresa: string, project: string }) {
+    constructor(app: App, estructura: Record<string, string[]>, onSubmit: (name: string, due: string, project: string, empresa: string, googleTaskId: string | null) => void, prefilled?: { empresa: string, project: string }, isSubtask: boolean = false, parentGoogleTaskId: string | null = null) {
         super(app);
+        this.isSubtask = isSubtask;
+        this.parentGoogleTaskId = parentGoogleTaskId;
         this.estructura = estructura;
         this.onSubmit = onSubmit;
         this.prefilled = prefilled;
@@ -21,14 +25,15 @@ export class TaskModal extends Modal {
         }
     }
 
-    async syncTaskWithN8n(taskName: string, projectName: string, dueDate: string) {
+    async syncTaskWithN8n(taskName: string, projectName: string, dueDate: string, parentTaskId: string | null = null) {
         const webhookUrl = "https://n8n.eainfospa.cl/webhook/syncgtask";
 
         const payload = {
             taskName: taskName,
             project: projectName,
             dueDate: dueDate,
-            googleTaskId: null
+            googleTaskId: null,
+            parentTaskId: parentTaskId
         };
 
         try {
@@ -58,7 +63,7 @@ export class TaskModal extends Modal {
 
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h1", { text: this.prefilled ? "Crear Nueva Subtarea" : "Nueva Tarea de Proyecto" });
+        contentEl.createEl("h1", { text: this.isSubtask ? "Crear Nueva Subtarea" : "Nueva Tarea de Proyecto" });
 
         new Setting(contentEl).setName("Nombre de la Tarea").addText((text) =>
             text.onChange((value) => (this.result.name = value))
@@ -106,14 +111,33 @@ export class TaskModal extends Modal {
 
                 onOpen: (selectedDates, dateStr, instance) => {
                     if (instance.calendarContainer) {
-                        // 2. Lo enviamos por encima del modal visualmente
                         instance.calendarContainer.style.zIndex = "999999";
-
-                        // 3. EL ESCUDO: Evita que el Modal de Obsidian intercepte los clics del calendario
+                        
+                        // Permitimos que flatpickr reciba las teclas pero bloqueamos la propagación a Obsidian
                         const stopProp = (e: Event) => e.stopPropagation();
-                        instance.calendarContainer.addEventListener('mousedown', stopProp);
-                        instance.calendarContainer.addEventListener('click', stopProp);
-                        instance.calendarContainer.addEventListener('pointerdown', stopProp);
+                        ['keydown', 'keyup', 'keypress'].forEach(evt => {
+                            instance.calendarContainer.addEventListener(evt, stopProp);
+                            if(instance.altInput) instance.altInput.addEventListener(evt, stopProp);
+                            if(instance.input) instance.input.addEventListener(evt, stopProp);
+                        });
+
+                        // Bloquear Focus Trap de Obsidian
+                        // Obsidian escucha 'focusin' en document para saber si el foco salió del modal
+                        // Si el foco entra al calendario, detenemos el evento para que Obsidian no lo sepa
+                        const hideFocus = (e: FocusEvent) => {
+                            if (instance.calendarContainer && instance.calendarContainer.contains(e.target as Node)) {
+                                e.stopImmediatePropagation();
+                            }
+                        };
+                        document.addEventListener('focusin', hideFocus, { capture: true });
+                        
+                        // Guardamos la referencia para removerlo en onClose
+                        (instance as any)._hideFocus = hideFocus;
+                    }
+                },
+                onClose: (selectedDates, dateStr, instance) => {
+                    if ((instance as any)._hideFocus) {
+                        document.removeEventListener('focusin', (instance as any)._hideFocus, { capture: true });
                     }
                 },
 
@@ -136,7 +160,7 @@ export class TaskModal extends Modal {
         });
 
         new Setting(contentEl).addButton((btn) =>
-            btn.setButtonText(this.prefilled ? "Crear Subtarea" : "Crear Tarea").setCta().onClick(async () => {
+            btn.setButtonText(this.isSubtask ? "Crear Subtarea" : "Crear Tarea").setCta().onClick(async () => {
                 if (!this.result.name) {
                     new Notice("⚠️ El nombre es obligatorio");
                     return;
@@ -156,7 +180,8 @@ export class TaskModal extends Modal {
                     googleTaskId = await this.syncTaskWithN8n(
                         this.result.name,
                         this.result.project,
-                        this.result.due
+                        this.result.due,
+                        this.parentGoogleTaskId
                     );
                 }
 
@@ -168,7 +193,7 @@ export class TaskModal extends Modal {
                     const rutaEmpresa = `${rutaBase}/${empresa}`;
                     const rutaProyecto = `${rutaEmpresa}/${proyecto}`;
                     const rutaArchivos = `${rutaProyecto}/Archivos`;
-                    const nombreArchivo = `🏠 Dashboard ${proyecto}`;
+                    const nombreArchivo = `${proyecto}`;
                     const rutaDashboard = `${rutaProyecto}/${nombreArchivo}.md`;
 
                     const asegurarCarpeta = async (ruta: string) => {
@@ -189,16 +214,79 @@ export class TaskModal extends Modal {
 tipo: dashboard
 proyecto: "${proyecto}"
 empresa: "${empresa}"
+resumen: ""
 ---
 # 📁 Panel de Proyecto: ${proyecto}
 
-> [!info] Resumen
-> Escribe aquí los detalles generales.
+\`\`\`dataviewjs
+const ui = dv.container;
+const descText = dv.current().resumen || "(Sin resumen. Haz clic en Editar para añadir uno...)";
+
+const headerDiv = ui.createEl("div");
+headerDiv.style.display = "flex"; headerDiv.style.justifyContent = "space-between"; headerDiv.style.alignItems = "center"; headerDiv.style.marginBottom = "5px";
+
+const title = headerDiv.createEl("h3", { text: "ℹ️ Resumen" }); title.style.margin = "0";
+
+const btnsGroup = headerDiv.createEl("div");
+btnsGroup.style.display = "flex"; btnsGroup.style.gap = "5px";
+
+const btnEdit = btnsGroup.createEl("button", { text: "✏️ Editar" }); btnEdit.style.fontSize = "0.8em"; btnEdit.style.padding = "4px 10px";
+const btnDelProj = btnsGroup.createEl("button", { text: "🗑️ Eliminar Proyecto" }); btnDelProj.style.fontSize = "0.8em"; btnDelProj.style.padding = "4px 10px"; btnDelProj.style.backgroundColor = "var(--background-modifier-error)"; btnDelProj.style.color = "white";
+
+btnDelProj.onclick = async () => {
+    if(confirm("¿Estás seguro de que quieres eliminar TODO el proyecto '" + dv.current().proyecto + "' y todas sus tareas?")) {
+        const folder = app.vault.getAbstractFileByPath("Trabajo/Proyectos/" + dv.current().empresa + "/" + dv.current().proyecto);
+        if(folder) {
+            await app.vault.trash(folder, true);
+        } else {
+            console.error("Carpeta no encontrada");
+        }
+    }
+};
+
+const displayDiv = ui.createEl("div");
+const textP = displayDiv.createEl("div"); textP.style.marginTop = "5px";
+const { MarkdownRenderer } = require("obsidian");
+MarkdownRenderer.renderMarkdown(descText, textP, dv.current().file.path, dv.component);
+
+const editDiv = ui.createEl("div"); editDiv.style.display = "none"; editDiv.style.flexDirection = "column"; editDiv.style.gap = "8px";
+const textarea = editDiv.createEl("textarea");
+textarea.value = dv.current().resumen || "";
+textarea.style.width = "100%"; textarea.style.minHeight = "80px"; textarea.style.padding = "10px";
+textarea.style.backgroundColor = "var(--background-modifier-form-field)"; textarea.style.border = "1px solid var(--background-modifier-border)"; textarea.style.borderRadius = "5px";
+
+const btnRow = editDiv.createEl("div"); btnRow.style.display = "flex"; btnRow.style.gap = "5px";
+const btnSave = btnRow.createEl("button", { text: "💾 Guardar" }); btnSave.style.backgroundColor = "var(--interactive-accent)"; btnSave.style.color = "var(--text-on-accent)";
+const btnCancel = btnRow.createEl("button", { text: "✖ Cancelar" });
+
+btnEdit.onclick = () => { displayDiv.style.display = "none"; btnEdit.style.display = "none"; editDiv.style.display = "flex"; };
+btnCancel.onclick = () => { displayDiv.style.display = "block"; btnEdit.style.display = "block"; editDiv.style.display = "none"; };
+btnSave.onclick = async () => {
+    await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), fm => { fm.resumen = textarea.value; });
+    new Notice("✅ Resumen guardado");
+};
+\`\`\`
 
 ## 📋 Tareas del Proyecto
-\`\`\`dataview
-TABLE status as Estado, due as Vencimiento
-WHERE project = "${proyecto}" AND file.name != "${proyecto}"
+\`\`\`dataviewjs
+const btn = dv.el('button', '➕ Agregar Tarea');
+btn.style.padding = "4px 10px"; btn.style.cursor = "pointer"; btn.style.backgroundColor = "var(--interactive-accent)"; btn.style.color = "var(--text-on-accent)"; btn.style.border = "none"; btn.style.borderRadius = "4px"; btn.style.marginBottom = "10px";
+btn.onclick = () => { app.commands.executeCommandById('mi-gestor-tareas:crear-tarea-proyecto-actual'); };
+\`\`\`
+
+\`\`\`dataviewjs
+const allTasks = dv.pages('"Trabajo/Proyectos"');
+const projTasks = allTasks.where(p => p.project === "${proyecto}" && p.file.name !== "${proyecto}" && !p.parent_task);
+
+dv.table(
+    ["Tarea", "Estado", "Vencimiento", "Subtareas"],
+    projTasks.map(t => {
+        const subCount = allTasks.where(s => s.parent_task === t.file.name).length;
+        const subText = subCount > 0 ? \`**\${subCount}**\` : " ";
+        const venci = t.due ? moment(t.due.toString()).format("DD-MM-YYYY HH:mm") : "Sin fecha";
+        return [t.file.link, t.status || "-", venci, subText];
+    })
+);
 \`\`\`
 
 ## 💬 Comentarios y Bitácora
@@ -236,10 +324,26 @@ input.addEventListener("paste", (e) => {
     if(text.includes("\\t")){
         e.preventDefault();
         const rows = text.replace(/\\r/g, "").trim().split("\\n");
-        let md = "\\n"; b.style.cursor = "pointer";
+        let md = "\\n\\n";
+        rows.forEach((r, i) => {
+            md += "| " + r.split("\\t").join(" | ") + " |\\n";
+            if(i === 0) md += "|" + r.split("\\t").map(()=>"---").join("|") + "|\\n";
+        });
+        insertText(md + "\\n");
+    }
+});
+
+const createBtn = (htmlIcon, title, fn) => {
+    const b = document.createElement('button');
+    b.innerHTML = htmlIcon; 
+    b.title = title;
+    b.style.cursor = "pointer";
+    b.style.padding = "4px 8px";
     b.style.border = "1px solid var(--background-modifier-border)";
-    b.style.borderRadius = "4px"; b.style.backgroundColor = "var(--background-secondary)";
-    b.onclick = fn; return b;
+    b.style.borderRadius = "4px"; 
+    b.style.backgroundColor = "var(--background-secondary)";
+    b.onclick = fn; 
+    return b;
 };
 
 // Botones de Formato

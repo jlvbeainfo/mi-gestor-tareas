@@ -811,3 +811,27 @@ span.flatpickr-weekday {
     background-color: #3f4458 !important;
     color: #fff !important;
 }
+ . m a r k d o w n - r e n d e r e d   b l o c k q u o t e   t a b l e   { 
+         w i d t h :   1 0 0 % ; 
+         b o r d e r - c o l l a p s e :   c o l l a p s e ; 
+ } 
+ . m a r k d o w n - r e n d e r e d   b l o c k q u o t e   t a b l e   t h , 
+ . m a r k d o w n - r e n d e r e d   b l o c k q u o t e   t a b l e   t d   { 
+         b o r d e r :   1 p x   s o l i d   v a r ( - - b a c k g r o u n d - m o d i f i e r - b o r d e r )   ! i m p o r t a n t ; 
+         p a d d i n g :   6 p x   1 2 p x ; 
+ } 
+  
+ 
+/* FORZAR LINEAS EN TABLAS */
+.markdown-reading-view table,
+.markdown-preview-view table,
+.markdown-source-view table {
+    border-collapse: collapse !important;
+}
+.markdown-reading-view th, 
+.markdown-reading-view td,
+.markdown-preview-view th, 
+.markdown-preview-view td {
+    border: 1px solid var(--background-modifier-border) !important;
+    padding: 6px 13px !important;
+}

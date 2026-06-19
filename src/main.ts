@@ -1,10 +1,294 @@
-import { Plugin, TFolder, Notice, TFile, requestUrl } from "obsidian";
+import { Plugin, TFolder, Notice, TFile, requestUrl, Modal, App } from "obsidian";
 import { TaskModal } from "./TaskModal";
 import flatpickr from "flatpickr";
 
 export default class MyTaskPlugin extends Plugin {
     async onload() {
         (window as any).flatpickr = flatpickr;
+        
+        this.addRibbonIcon('folder-plus', 'Crear Proyecto Nuevo', () => {
+            (this.app as any).commands.executeCommandById('mi-gestor-tareas:crear-proyecto-nuevo');
+        });
+
+        this.addCommand({
+            id: "crear-tarea-proyecto-actual",
+            name: "Crear Tarea para este Proyecto",
+            callback: async () => {
+                const activeFile = this.app.workspace.getActiveFile();
+                if (!activeFile) {
+                    new Notice("⚠️ Abre una nota de proyecto primero.");
+                    return;
+                }
+                const cache = this.app.metadataCache.getFileCache(activeFile);
+                const fm = cache?.frontmatter;
+                if (!fm || (!fm.proyecto && !fm.project) || !fm.empresa) {
+                    new Notice("❌ Esta nota no parece ser un proyecto válido.");
+                    return;
+                }
+                const estructura = this.obtenerEstructura();
+                const projectName = fm.proyecto || fm.project;
+                const modal = new TaskModal(this.app, estructura, async (name, due, project, empresa, googleTaskId) => {
+                    await this.createTaskFile(name, due, project, empresa, googleTaskId);
+                }, { empresa: fm.empresa, project: projectName });
+                modal.open();
+            },
+        });
+        this.addCommand({
+            id: "crear-proyecto-nuevo",
+            name: "Crear Proyecto Nuevo",
+            callback: () => {
+                const estructura = this.obtenerEstructura();
+                const appRef = this.app;
+                
+                class ProjectModal extends Modal {
+                    estructura: Record<string, string[]>;
+                    constructor(app: App, estructura: Record<string, string[]>) {
+                        super(app);
+                        this.estructura = estructura;
+                    }
+                    onOpen() {
+                        const { contentEl } = this;
+                        contentEl.createEl("h2", { text: "Crear Proyecto Nuevo" });
+                        
+                        let selEmpresa = contentEl.createEl("select");
+                        selEmpresa.style.width = "100%"; selEmpresa.style.marginBottom = "10px";
+                        let optE = selEmpresa.createEl("option", { text: "Elegir Empresa..." }); optE.value = "";
+                        Object.keys(this.estructura).forEach(e => {
+                            let opt = selEmpresa.createEl("option", { text: e }); opt.value = e;
+                        });
+                        let optNuevaE = selEmpresa.createEl("option", { text: "➕ Nueva Empresa..." }); optNuevaE.value = "_nueva_";
+                        
+                        let inEmpresa = contentEl.createEl("input"); inEmpresa.type = "text"; inEmpresa.placeholder = "Nombre nueva empresa...";
+                        inEmpresa.style.width = "100%"; inEmpresa.style.marginBottom = "10px"; inEmpresa.style.display = "none";
+                        
+                        selEmpresa.onchange = () => {
+                            inEmpresa.style.display = (selEmpresa.value === "_nueva_") ? "block" : "none";
+                        };
+                        
+                        let inProyecto = contentEl.createEl("input"); inProyecto.type = "text"; inProyecto.placeholder = "Nombre del Proyecto...";
+                        inProyecto.style.width = "100%"; inProyecto.style.marginBottom = "15px";
+                        
+                        let btn = contentEl.createEl("button", { text: "Crear Proyecto" });
+                        btn.style.backgroundColor = "var(--interactive-accent)"; btn.style.color = "var(--text-on-accent)";
+                        
+                        btn.onclick = async () => {
+                            btn.disabled = true;
+                            btn.innerText = "Creando...";
+                            let empresa = selEmpresa.value === "_nueva_" ? inEmpresa.value.trim() : selEmpresa.value;
+                            let proyecto = inProyecto.value.trim();
+                            if(!empresa || !proyecto) { new Notice("⚠️ Faltan datos"); return; }
+                            
+                            const rutaEmpresa = `Trabajo/Proyectos/${empresa}`;
+                            const rutaProyecto = `${rutaEmpresa}/${proyecto}`;
+                            const rutaArchivos = `${rutaProyecto}/Archivos`;
+                            const rutaDashboard = `${rutaProyecto}/${proyecto}.md`;
+                            
+                            const asegurar = async (p: string) => { if(!appRef.vault.getAbstractFileByPath(p)) await appRef.vault.createFolder(p); };
+                            await asegurar("Trabajo"); await asegurar("Trabajo/Proyectos");
+                            await asegurar(rutaEmpresa); await asegurar(rutaProyecto); await asegurar(rutaArchivos);
+                            
+                            if (!appRef.vault.getAbstractFileByPath(rutaDashboard)) {
+                                const plantilla = `---
+tipo: dashboard
+proyecto: "${proyecto}"
+empresa: "${empresa}"
+resumen: ""
+---
+# 📁 Panel de Proyecto: ${proyecto}
+
+\`\`\`dataviewjs
+const ui = dv.container;
+const descText = dv.current().resumen || "(Sin resumen. Haz clic en Editar para añadir uno...)";
+
+const headerDiv = ui.createEl("div");
+headerDiv.style.display = "flex"; headerDiv.style.justifyContent = "space-between"; headerDiv.style.alignItems = "center"; headerDiv.style.marginBottom = "5px";
+
+const title = headerDiv.createEl("h3", { text: "ℹ️ Resumen" }); title.style.margin = "0";
+
+const btnsGroup = headerDiv.createEl("div");
+btnsGroup.style.display = "flex"; btnsGroup.style.gap = "5px";
+
+const btnEdit = btnsGroup.createEl("button", { text: "✏️ Editar" }); btnEdit.style.fontSize = "0.8em"; btnEdit.style.padding = "4px 10px";
+const btnDelProj = btnsGroup.createEl("button", { text: "🗑️ Eliminar Proyecto" }); btnDelProj.style.fontSize = "0.8em"; btnDelProj.style.padding = "4px 10px"; btnDelProj.style.backgroundColor = "var(--background-modifier-error)"; btnDelProj.style.color = "white";
+
+btnDelProj.onclick = async () => {
+    if(confirm("¿Estás seguro de que quieres eliminar TODO el proyecto '" + dv.current().proyecto + "' y todas sus tareas?")) {
+        const folder = app.vault.getAbstractFileByPath("Trabajo/Proyectos/" + dv.current().empresa + "/" + dv.current().proyecto);
+        if(folder) {
+            await app.vault.trash(folder, true);
+        } else {
+            console.error("Carpeta no encontrada");
+        }
+    }
+};
+
+const displayDiv = ui.createEl("div");
+const textP = displayDiv.createEl("div"); textP.style.marginTop = "5px";
+const { MarkdownRenderer } = require("obsidian");
+MarkdownRenderer.renderMarkdown(descText, textP, dv.current().file.path, dv.component);
+
+const editDiv = ui.createEl("div"); editDiv.style.display = "none"; editDiv.style.flexDirection = "column"; editDiv.style.gap = "8px";
+const textarea = editDiv.createEl("textarea");
+textarea.value = dv.current().resumen || "";
+textarea.style.width = "100%"; textarea.style.minHeight = "80px"; textarea.style.padding = "10px";
+textarea.style.backgroundColor = "var(--background-modifier-form-field)"; textarea.style.border = "1px solid var(--background-modifier-border)"; textarea.style.borderRadius = "5px";
+
+const btnRow = editDiv.createEl("div"); btnRow.style.display = "flex"; btnRow.style.gap = "5px";
+const btnSave = btnRow.createEl("button", { text: "💾 Guardar" }); btnSave.style.backgroundColor = "var(--interactive-accent)"; btnSave.style.color = "var(--text-on-accent)";
+const btnCancel = btnRow.createEl("button", { text: "✖ Cancelar" });
+
+btnEdit.onclick = () => { displayDiv.style.display = "none"; btnEdit.style.display = "none"; editDiv.style.display = "flex"; };
+btnCancel.onclick = () => { displayDiv.style.display = "block"; btnEdit.style.display = "block"; editDiv.style.display = "none"; };
+btnSave.onclick = async () => {
+    await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), (fm) => { fm.resumen = textarea.value; });
+    new Notice("✅ Resumen guardado");
+};
+\`\`\`
+
+## 📋 Tareas del Proyecto
+\`\`\`dataviewjs
+const btn = dv.el('button', '➕ Agregar Tarea');
+btn.style.padding = "4px 10px"; btn.style.cursor = "pointer"; btn.style.backgroundColor = "var(--interactive-accent)"; btn.style.color = "var(--text-on-accent)"; btn.style.border = "none"; btn.style.borderRadius = "4px"; btn.style.marginBottom = "10px";
+btn.onclick = () => { app.commands.executeCommandById('mi-gestor-tareas:crear-tarea-proyecto-actual'); };
+\`\`\`
+
+\`\`\`dataviewjs
+const allTasks = dv.pages('"Trabajo/Proyectos"');
+const projTasks = allTasks.where(p => p.project === "${proyecto}" && p.file.name !== "${proyecto}" && !p.parent_task);
+
+dv.table(
+    ["Tarea", "Estado", "Vencimiento", "Subtareas"],
+    projTasks.map(t => {
+        const subCount = allTasks.where(s => s.parent_task === t.file.name).length;
+        const subText = subCount > 0 ? \`**\${subCount}**\` : " ";
+        const venci = t.due ? moment(t.due.toString()).format("DD-MM-YYYY HH:mm") : "Sin fecha";
+        return [t.file.link, t.status || "-", venci, subText];
+    })
+);
+\`\`\`
+
+## 💬 Comentarios y Bitácora
+\`\`\`dataviewjs
+const ui = dv.container;
+const toolbar = document.createElement('div');
+toolbar.style.display = "flex"; toolbar.style.flexWrap = "wrap"; toolbar.style.gap = "4px"; toolbar.style.marginBottom = "8px";
+
+const input = document.createElement('textarea');
+input.placeholder = "Escribe un comentario o arrastra datos..."; input.style.width = "100%"; input.style.minHeight = "100px"; input.style.padding = "12px"; input.style.borderRadius = "6px"; input.style.border = "1px solid var(--background-modifier-border)"; input.style.backgroundColor = "var(--background-modifier-form-field)";
+
+const insertText = (before, after = "") => {
+    const start = input.selectionStart; const end = input.selectionEnd; const sel = input.value.substring(start, end); const text = before + sel + after;
+    input.value = input.value.substring(0, start) + text + input.value.substring(end);
+    input.focus(); input.setSelectionRange(start + before.length, start + before.length + sel.length);
+};
+
+input.addEventListener("paste", (e) => {
+    const text = e.clipboardData.getData("text/plain");
+    if(text.includes("\\t")){
+        e.preventDefault();
+        const rows = text.replace(/\\r/g, "").trim().split("\\n");
+        let md = "\\n\\n";
+        rows.forEach((r, i) => { md += "| " + r.split("\\t").join(" | ") + " |\\n"; if(i === 0) md += "|" + r.split("\\t").map(()=>"---").join("|") + "|\\n"; });
+        insertText(md + "\\n");
+    }
+});
+
+const createBtn = (htmlIcon, title, fn) => {
+    const b = document.createElement('button'); b.innerHTML = htmlIcon; b.title = title; b.style.cursor = "pointer"; b.style.padding = "4px 8px"; b.style.border = "1px solid var(--background-modifier-border)"; b.style.borderRadius = "4px"; b.style.backgroundColor = "var(--background-secondary)"; b.onclick = fn; return b;
+};
+
+toolbar.appendChild(createBtn("<b>B</b>", "Negrita", () => insertText("**", "**")));
+toolbar.appendChild(createBtn("<i>I</i>", "Cursiva", () => insertText("*", "*")));
+toolbar.appendChild(createBtn("H2", "Título 2", () => insertText("## ", "")));
+toolbar.appendChild(createBtn("❝", "Cita", () => insertText("> ", "")));
+toolbar.appendChild(createBtn("•", "Lista", () => insertText("- ", "")));
+toolbar.appendChild(createBtn("☑", "Tarea", () => insertText("- [ ] ", "")));
+
+const btnRow = document.createElement('div'); btnRow.style.display = "flex"; btnRow.style.marginTop = "8px"; btnRow.style.gap = "8px"; btnRow.style.alignItems = "center";
+const btnAdd = document.createElement('button'); btnAdd.innerText = "➕ Agregar Comentario"; btnAdd.style.cursor = "pointer"; btnAdd.style.backgroundColor = "var(--interactive-accent)"; btnAdd.style.color = "var(--text-on-accent)"; btnAdd.style.border = "none"; btnAdd.style.borderRadius = "4px"; btnAdd.style.padding = "6px 16px";
+const btnCancel = document.createElement('button'); btnCancel.innerText = "✖"; btnCancel.title = "Cancelar Edición"; btnCancel.style.display = "none"; btnCancel.style.cursor = "pointer"; btnCancel.style.padding = "6px 10px"; btnCancel.style.backgroundColor = "var(--background-modifier-error)"; btnCancel.style.color = "white"; btnCancel.style.border = "none"; btnCancel.style.borderRadius = "4px";
+
+let editDate = null;
+btnAdd.onclick = async () => {
+    if (!input.value.trim()) return;
+    const nota = app.vault.getAbstractFileByPath(dv.current().file.path);
+    let contenido = await app.vault.read(nota);
+    const lines = contenido.split("\\n");
+    if (editDate) {
+        let startIdx = -1;
+        for(let i=0; i<lines.length; i++) { if(lines[i].includes("🗣️ Comentario el " + editDate)) { startIdx = i; break; } }
+        if(startIdx !== -1) {
+            let endIdx = startIdx + 1;
+            while(endIdx < lines.length && lines[endIdx].trim().startsWith(">") && !lines[endIdx].includes("🗣️")) endIdx++;
+            lines.splice(startIdx, endIdx - startIdx);
+            const formatted = input.value.split("\\n").map((l) => "> " + l).join("\\n");
+            const btnHtml = "<button class='edit-comment-btn-custom' data-date='" + editDate + "' style='float: right; font-size: 0.8em; cursor: pointer; background-color: transparent; border: 1px solid var(--text-muted); color: var(--text-muted); border-radius: 4px; padding: 2px 6px;'>✏️ Editar</button>";
+            const newCommentStr = "> 🗣️ Comentario el " + editDate + " " + btnHtml + "\\n" + formatted;
+            lines.splice(startIdx, 0, ...newCommentStr.split("\\n"));
+            await app.vault.modify(nota, lines.join("\\n"));
+            new Notice("✅ Comentario actualizado");
+            input.value = ""; editDate = null; btnAdd.innerText = "➕ Agregar Comentario"; btnCancel.style.display = "none";
+        }
+    } else {
+        const time = window.moment().format("YYYY-MM-DD HH:mm");
+        const formatted = input.value.split("\\n").map((l) => "> " + l).join("\\n");
+        const btnHtml = "<button class='edit-comment-btn-custom' data-date='" + time + "' style='float: right; font-size: 0.8em; cursor: pointer; background-color: transparent; border: 1px solid var(--text-muted); color: var(--text-muted); border-radius: 4px; padding: 2px 6px;'>✏️ Editar</button>";
+        const comment = "\\n>\\n> 🗣️ Comentario el " + time + " " + btnHtml + "\\n" + formatted + "\\n";
+        const regex = /(## 💬 Comentarios y Bitácora\\n\`\`\`dataviewjs[\\s\\S]*?\`\`\`\\n)/;
+        const nuevoContenido = contenido.replace(regex, "$1" + comment);
+        await app.vault.modify(nota, nuevoContenido);
+        new Notice("✅ Comentario añadido"); input.value = ""; 
+    }
+};
+
+btnCancel.onclick = () => { editDate = null; input.value = ""; btnAdd.innerText = "➕ Agregar Comentario"; btnCancel.style.display = "none"; };
+btnRow.appendChild(btnAdd); btnRow.appendChild(btnCancel); ui.appendChild(toolbar); ui.appendChild(input); ui.appendChild(btnRow);
+
+setTimeout(() => {
+    const view = ui.closest('.markdown-reading-view') || document;
+    const btns = view.querySelectorAll('.edit-comment-btn-custom');
+    btns.forEach((b) => {
+        b.onclick = async () => {
+            editDate = b.getAttribute('data-date');
+            btnAdd.innerText = "💾 Guardar Edición"; btnCancel.style.display = "block";
+            const nota = app.vault.getAbstractFileByPath(dv.current().file.path);
+            const lns = (await app.vault.read(nota)).split("\\n");
+            let textArr = []; let capture = false;
+            for(let i=0; i<lns.length; i++){
+                if(lns[i].includes("🗣️ Comentario el " + editDate)) { capture = true; continue; }
+                if(capture) {
+                    if(lns[i].includes("🗣️") || !lns[i].trim().startsWith(">")) break;
+                    let txt = lns[i].replace(/^>\\s?/, "");
+                    if (txt.includes("<button")) txt = txt.replace(/<button.*<\\/button>/, "").trim();
+                    if (txt) textArr.push(txt);
+                }
+            }
+            input.value = textArr.join("\\n").trim();
+            input.focus(); input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+    });
+}, 1000);
+\`\`\`
+`;
+                                await appRef.vault.create(rutaDashboard, plantilla);
+                                new Notice(`📁 Proyecto creado: ${proyecto}`);
+                                
+                                const newFile = appRef.vault.getAbstractFileByPath(rutaDashboard);
+                                if (newFile) {
+                                    appRef.workspace.getLeaf(true).openFile(newFile as any);
+                                }
+                            } else {
+                                new Notice("⚠️ El proyecto ya existe.");
+                            }
+                            this.close();
+                        };
+                    }
+                }
+                
+                new ProjectModal(this.app, estructura).open();
+            }
+        });
+
         this.addCommand({
             id: "crear-tarea-con-hora",
             name: "Crear Nueva Tarea (Proyecto)",
@@ -40,7 +324,7 @@ export default class MyTaskPlugin extends Plugin {
                 const estructura = this.obtenerEstructura();
                 const modal = new TaskModal(this.app, estructura, async (name, due, project, empresa, googleTaskId) => {
                     await this.createTaskFile(name, due, project, empresa, googleTaskId, activeFile.basename);
-                }, { empresa: fm.empresa, project: fm.project });
+                }, { empresa: fm.empresa, project: fm.project }, true, fm.google_task_id || null);
                 modal.open();
             },
         });
@@ -143,7 +427,8 @@ export default class MyTaskPlugin extends Plugin {
             }
         }
 
-        const filePath = `${projectPath}/${name}.md`;
+        const sanitizedFileName = name.replace(/[<>:"\/\\|?*]/g, '-');
+        const filePath = `${projectPath}/${sanitizedFileName}.md`;
 
         const parentField = parentTask ? `parent_task: "${parentTask}"\n` : "";
 
@@ -162,7 +447,7 @@ descripcion: ""
 
 > [!abstract]+ 📊 Gestión de Tarea
 > **🏢 Empresa:** \`=this.empresa\` | **📁 Proyecto:** \`=this.project\`
-> **📅 Vencimiento:** \`$= const dueRaw = dv.current().due; let dateVisual = "Sin fecha"; let dateMachine = null; if (dueRaw) { if (dueRaw.toFormat) { dateVisual = dueRaw.toFormat("dd-MM-yyyy HH:mm"); dateMachine = dueRaw.toFormat("yyyy-MM-dd'T'HH:mm"); } else { dateVisual = String(dueRaw).replace("T", " "); dateMachine = String(dueRaw); } } const span = dv.el("span", dateVisual, {attr: {style: "cursor: pointer; color: var(--text-accent); font-weight: bold;"}}); span.onclick = () => { const i = document.createElement("input"); span.replaceWith(i); const fp = window.flatpickr(i, { enableTime: true, dateFormat: "Y-m-d\\\\TH:i", altInput: true, altFormat: "d-m-Y H:i", time_24hr: true, defaultDate: dateMachine, locale: { firstDayOfWeek: 1, weekdays: { shorthand: ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"], longhand: ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"] }, months: { shorthand: ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"], longhand: ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"] } }, onClose: async (sel, dateStr, inst) => { inst.destroy(); if(dateStr && dateStr !== dateMachine) { await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), fm => fm.due = dateStr); fetch("https://n8n.eainfospa.cl/webhook/syncgtask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ taskName: dv.current().file.name, dueDate: dateStr, googleTaskId: dv.current().google_task_id, action: "update" }) }); new Notice("✅ Vencimiento actualizado"); return; } i.replaceWith(span); } }); setTimeout(() => fp.open(), 50); };\`
+> **📅 Vencimiento:** \`$= const dueRaw = dv.current().due; let dateVisual = "Sin fecha"; let dateMachine = null; if (dueRaw) { if (dueRaw.toFormat) { dateVisual = dueRaw.toFormat("dd-MM-yyyy HH:mm"); dateMachine = dueRaw.toFormat("yyyy-MM-dd'T'HH:mm"); } else { dateVisual = String(dueRaw).replace("T", " "); dateMachine = String(dueRaw); } } const span = dv.el("span", dateVisual, {attr: {style: "cursor: pointer; color: var(--text-accent); font-weight: bold;"}}); span.onclick = () => { const i = document.createElement("input"); span.replaceWith(i); const fp = window.flatpickr(i, { enableTime: true, dateFormat: "Y-m-d\\\\TH:i", altInput: true, altFormat: "d-m-Y H:i", time_24hr: true, onOpen: function(sel, dateStr, inst) { setTimeout(() => { inst.calendarContainer.tabIndex = 0; inst.calendarContainer.focus(); }, 10); }, onReady: function(sel, dStr, inst) { inst.calendarContainer.addEventListener('keydown', e => e.stopPropagation()); }, defaultDate: dateMachine, locale: { firstDayOfWeek: 1, weekdays: { shorthand: ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"], longhand: ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"] }, months: { shorthand: ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"], longhand: ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"] } }, onClose: async (sel, dateStr, inst) => { inst.destroy(); if(dateStr && dateStr !== dateMachine) { await app.fileManager.processFrontMatter(app.vault.getAbstractFileByPath(dv.current().file.path), fm => fm.due = dateStr); fetch("https://n8n.eainfospa.cl/webhook/syncgtask", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ taskName: dv.current().file.name, project: dv.current().project, status: dv.current().status, dueDate: dateStr, googleTaskId: dv.current().google_task_id, action: "update" }) }); new Notice("✅ Vencimiento actualizado"); return; } i.replaceWith(span); } }); setTimeout(() => fp.open(), 50); };\`
 > **📎 Adjuntos:** \`=this.adjuntos\`
 > 
 > ---
@@ -199,9 +484,14 @@ descripcion: ""
 >         return;
 >     }
 >     await app.fileManager.processFrontMatter(file, (fm) => { fm.status = nuevoEstado; });
+>     let currentDue = dv.current().due;
+>     if (currentDue && currentDue.toFormat) currentDue = currentDue.toFormat("yyyy-MM-dd'T'HH:mm");
+>     else if (currentDue) currentDue = String(currentDue);
 >     const payload = {
 >         taskName: dv.current().file.name,
+>         project: dv.current().project,
 >         status: nuevoEstado,
+>         dueDate: currentDue,
 >         googleTaskId: dv.current().google_task_id,
 >         action: "update" 
 >     };
@@ -212,7 +502,7 @@ descripcion: ""
 >             contentType: 'application/json',
 >             body: JSON.stringify(payload)
 >         });
->         new Notice("✅ Google Calendar actualizado");
+>         new Notice("✅ Enviado a Calendario");
 >     } catch (e) { console.error(e); }
 > };
 > ui.appendChild(select);
@@ -274,6 +564,11 @@ descripcion: ""
 > btnDelete.innerText = "🗑️";
 > btnDelete.style.color = "var(--text-error)";
 > btnDelete.onclick = async () => {
+>     const subtasks = dv.pages().where(p => p.parent_task === dv.current().file.name);
+>     if (subtasks.length > 0) {
+>         new Notice("❌ No puedes eliminar esta tarea porque tiene subtareas.");
+>         return;
+>     }
 >     if (!confirm("¿Eliminar tarea?")) return;
 >     const payload = { googleTaskId: dv.current().google_task_id, action: "delete" };
 >     try {
@@ -283,9 +578,12 @@ descripcion: ""
 >             contentType: 'application/json',
 >             body: JSON.stringify(payload)
 >         });
->         new Notice("🗑️ Eliminada de Calendar");
+>         new Notice("🗑️ Eliminada de Tasks");
 >         setTimeout(async () => { await app.vault.trash(file, true); }, 300);
->     } catch (e) { new Notice("❌ Error"); }
+>     } catch (e) {
+>         new Notice("❌ Error de red con n8n. Se eliminará solo localmente.");
+>         setTimeout(async () => { await app.vault.trash(file, true); }, 300);
+>     }
 > };
 > ui.appendChild(btnDelete);
 > 
@@ -293,8 +591,8 @@ descripcion: ""
 > const gId = dv.current().google_task_id;
 > if (gId) {
 >     const btnCalendar = document.createElement('a');
->     btnCalendar.href = \`https://calendar.google.com/calendar/u/0/r/search?q=\${encodeURIComponent(dv.current().file.name)}\`;
->     btnCalendar.innerText = "📌 Ver en Google Calendar";
+>     btnCalendar.href = "https://calendar.google.com/calendar/u/0/r/eventedit/" + gId;
+>     btnCalendar.innerText = "📅 Ver en Google Calendar";
 >     btnCalendar.target = "_blank";
 >     btnCalendar.style.display = "inline-block";
 >     btnCalendar.style.marginLeft = "auto";
@@ -392,7 +690,7 @@ descripcion: ""
 >         tCont.appendChild(t);
 >     };
 >     ctrl.append(btn("+ Fila", () => {r++; draw();}), btn("+ Col", () => {cols++; draw();}), btn("✅ Insertar", () => {
->         let md = "\\n";
+>         let md = "\\n\\n";
 >         for(let i=0; i<r; i++){
 >             let rt = "|";
 >             for(let j=0; j<cols; j++) rt += " " + (c.querySelector('input[data-r="'+i+'"][data-c="'+j+'"]').value.trim() || " ") + " |";
@@ -645,7 +943,7 @@ descripcion: ""
 >         tCont.appendChild(t);
 >     };
 >     ctrl.append(btn("+ Fila", () => {r++; draw();}), btn("+ Col", () => {cols++; draw();}), btn("✅ Insertar", () => {
->         let md = "\\n";
+>         let md = "\\n\\n";
 >         for(let i=0; i<r; i++){
 >             let rt = "|";
 >             for(let j=0; j<cols; j++) rt += " " + (c.querySelector('input[data-r="'+i+'"][data-c="'+j+'"]').value.trim() || " ") + " |";
@@ -772,18 +1070,6 @@ descripcion: ""
 > btnAddC.style.borderRadius = "4px";
 > btnAddC.style.padding = "6px 16px";
 > 
-> const btnEditC = document.createElement('button');
-> btnEditC.innerText = "✏️ Editar";
-> btnEditC.title = "Editar un comentario existente";
-> btnEditC.style.cursor = "pointer";
-> btnEditC.style.padding = "6px 12px";
-> 
-> const selectComment = document.createElement("select");
-> selectComment.style.display = "none";
-> selectComment.style.padding = "5px";
-> selectComment.style.borderRadius = "4px";
-> selectComment.style.maxWidth = "200px";
-> 
 > const btnCancelEdit = document.createElement('button');
 > btnCancelEdit.innerText = "✖";
 > btnCancelEdit.title = "Cancelar Edición";
@@ -796,155 +1082,212 @@ descripcion: ""
 > btnCancelEdit.style.borderRadius = "4px";
 > 
 > let editingDate = null;
->
->btnAddC.onclick = async () => {
->    if (!input.value.trim()) return;
->    const notaActual = app.vault.getAbstractFileByPath(dv.current().file.path);
->    let contenido = await app.vault.read(notaActual);
->    const lines = contenido.split("\\n");
->    
->    if (editingDate) {
->        // ------------------------------------
->        // MODO EDICIÓN: Busca y reemplaza el bloque
->        // ------------------------------------
->        let startIdx = -1;
->        for(let i=0; i<lines.length; i++) {
->            if(lines[i].includes("[!quote] 🗣️ Comentario el " + editingDate)) {
->                startIdx = i; break;
->            }
->        }
->        
->        if(startIdx !== -1) {
->            let endIdx = startIdx + 1;
->            while(endIdx < lines.length && lines[endIdx].trim().startsWith(">") && !lines[endIdx].includes("[!quote] 🗣️")) {
->                endIdx++;
->            }
->            
->            lines.splice(startIdx, endIdx - startIdx);
->            
->            const formatted = input.value.split("\\n").map(l => "> " + l).join("\\n");
->            const newCommentStr = "> [!quote] 🗣️ Comentario el " + editingDate + "\\n" + formatted;
->            lines.splice(startIdx, 0, ...newCommentStr.split("\\n"));
->            
->            await app.vault.modify(notaActual, lines.join("\\n"));
->            new Notice("✅ Comentario actualizado correctamente");
->            
->            input.value = "";
->            editingDate = null;
->            btnAddC.innerText = "➕ Agregar Comentario";
->            selectComment.style.display = "none";
->            btnCancelEdit.style.display = "none";
->            selectComment.innerHTML = "";
->        }
->    } else {
->        // ------------------------------------
->        // MODO NUEVO: Lo inyecta AL FINAL del script
->        // ------------------------------------
->       let insertIdx = lines.length - 1;
->        let foundHeader = false;
->       let backtickCount = 0;
->        
->        for(let i=0; i<lines.length; i++){
->            if(lines[i].includes("## 💬 Comentarios")) {
->                foundHeader = true;
->                continue;
->            }
->            // ¡CLAVE! Comillas invertidas escapadas (\`\`\`) para no romper VS Code
->            if(foundHeader && lines[i].trim().startsWith("> ${bt3}")) {
->                backtickCount++;
->                if (backtickCount === 2) { 
->                    insertIdx = i; 
->                    break;
->                }
->            }
->        }
->        
->        const timestamp = window.moment().format("YYYY-MM-DD HH:mm");
->        const formatted = input.value.split("\\n").map(l => "> " + l).join("\\n");
->        // Añadimos una línea en blanco con ">" para separarlo estéticamente
->        const newCommentStr = ">\\n> [!quote] 🗣️ Comentario el " + timestamp + "\\n" + formatted;
->        
->        lines.splice(insertIdx + 1, 0, newCommentStr);
->        await app.vault.modify(notaActual, lines.join("\\n"));
->        
->        new Notice("✅ Comentario agregado");
->        input.value = "";
->    }
->};
 > 
-> btnEditC.onclick = async () => {
+> btnAddC.onclick = async () => {
+>     if (!input.value.trim()) return;
 >     const notaActual = app.vault.getAbstractFileByPath(dv.current().file.path);
->     const lines = (await app.vault.read(notaActual)).split("\\n");
+>     let contenido = await app.vault.read(notaActual);
+>     const lines = contenido.split("\\n");
 >     
->     selectComment.innerHTML = '<option value="">Elige comentario...</option>';
->     let count = 0;
->     
->     lines.forEach(l => {
->         if(l.includes("[!quote] 🗣️ Comentario el")) {
->             const d = l.split("el ")[1].trim();
->             const opt = document.createElement("option");
->             opt.value = d; opt.text = d;
->             selectComment.appendChild(opt);
->             count++;
+>     if (editingDate) {
+>         // ------------------------------------
+>         // MODO EDICIÓN: Busca y reemplaza el bloque
+>         // ------------------------------------
+>         let startIdx = -1;
+>         for(let i=0; i<lines.length; i++) {
+>             if(lines[i].includes("🗣️ Comentario el " + editingDate)) {
+>                 startIdx = i; break;
+>             }
 >         }
->     });
->     
->     if(count === 0) {
->         new Notice("⚠️ No hay comentarios registrados para editar.");
->         return;
+>         
+>         if(startIdx !== -1) {
+>             let endIdx = startIdx + 1;
+>             while(endIdx < lines.length && lines[endIdx].trim().startsWith(">") && !lines[endIdx].includes("🗣️")) {
+>                 endIdx++;
+>             }
+>             
+>             lines.splice(startIdx, endIdx - startIdx);
+>             
+>             const formatted = input.value.split("\\n").map(l => "> " + l).join("\\n");
+>             const btnHtml = \`<button class="edit-comment-btn-custom" data-date="\${editingDate}" style="float: right; font-size: 0.8em; cursor: pointer; background-color: transparent; border: 1px solid var(--text-muted); color: var(--text-muted); border-radius: 4px; padding: 2px 6px;">✏️ Editar</button>\`;
+>             const newCommentStr = "> 🗣️ Comentario el " + editingDate + " " + btnHtml + "\\n" + formatted;
+>             lines.splice(startIdx, 0, ...newCommentStr.split("\\n"));
+>             
+>             await app.vault.modify(notaActual, lines.join("\\n"));
+>             new Notice("✅ Comentario actualizado correctamente");
+>             
+>             input.value = "";
+>             editingDate = null;
+>             btnAddC.innerText = "➕ Agregar Comentario";
+>             btnCancelEdit.style.display = "none";
+>         }
+>     } else {
+>         // ------------------------------------
+>         // MODO NUEVO: Lo inyecta AL FINAL del script
+>         // ------------------------------------
+>        let insertIdx = lines.length - 1;
+>         let foundHeader = false;
+>        let backtickCount = 0;
+>         
+>         for(let i=0; i<lines.length; i++){
+>             if(lines[i].includes("## 💬 Comentarios")) {
+>                 foundHeader = true;
+>                 continue;
+>             }
+>             // ¡CLAVE! Comillas invertidas escapadas (\`\`\`) para no romper VS Code
+>             if(foundHeader && lines[i].trim().startsWith("> ${bt3}")) {
+>                 backtickCount++;
+>                 if (backtickCount === 2) { 
+>                     insertIdx = i; 
+>                     break;
+>                 }
+>             }
+>         }
+>         
+>         const timestamp = window.moment().format("YYYY-MM-DD HH:mm");
+>         const formatted = input.value.split("\\n").map(l => "> " + l).join("\\n");
+>         const btnHtml = \`<button class="edit-comment-btn-custom" data-date="\${timestamp}" style="float: right; font-size: 0.8em; cursor: pointer; background-color: transparent; border: 1px solid var(--text-muted); color: var(--text-muted); border-radius: 4px; padding: 2px 6px;">✏️ Editar</button>\`;
+>         const newCommentStr = ">\\n> 🗣️ Comentario el " + timestamp + " " + btnHtml + "\\n" + formatted;
+>         
+>         lines.splice(insertIdx + 1, 0, newCommentStr);
+>         await app.vault.modify(notaActual, lines.join("\\n"));
+>         
+>         new Notice("✅ Comentario agregado");
+>         input.value = "";
 >     }
->     
->     selectComment.style.display = "block";
->     btnCancelEdit.style.display = "block";
-> };
-> 
-> selectComment.onchange = async () => {
->     if(!selectComment.value) return;
->     editingDate = selectComment.value;
->     btnAddC.innerText = "💾 Guardar Edición";
->     
->     const notaActual = app.vault.getAbstractFileByPath(dv.current().file.path);
->     const lines = (await app.vault.read(notaActual)).split("\\n");
->     let textArr = [];
->     let capture = false;
->     
->     for(let i=0; i<lines.length; i++){
->         if(lines[i].includes("[!quote] 🗣️ Comentario el " + editingDate)) {
->             capture = true; continue;
->         }
->         if(capture) {
->             if(lines[i].includes("[!quote] 🗣️") || !lines[i].trim().startsWith(">")) break;
->             // Quita el "> " del inicio para que puedas editar el texto limpio
->             textArr.push(lines[i].replace(/^>\\s?/, ""));
->         }
->     }
->     
->     input.value = textArr.join("\\n").trim();
 > };
 > 
 > btnCancelEdit.onclick = () => {
 >     editingDate = null;
 >     input.value = "";
 >     btnAddC.innerText = "➕ Agregar Comentario";
->     selectComment.style.display = "none";
 >     btnCancelEdit.style.display = "none";
->     selectComment.value = "";
 > };
 > 
 > btnRow.appendChild(btnAddC);
-> btnRow.appendChild(btnEditC);
-> btnRow.appendChild(selectComment);
 > btnRow.appendChild(btnCancelEdit);
 > ui.appendChild(btnRow);
+>
+> setTimeout(() => {
+>     const view = ui.closest('.markdown-reading-view') || document;
+>     const btns = view.querySelectorAll('.edit-comment-btn-custom');
+>     btns.forEach(b => {
+>         b.onclick = async () => {
+>             editingDate = b.getAttribute('data-date');
+>             btnAddC.innerText = "💾 Guardar Edición";
+>             btnCancelEdit.style.display = "block";
+>             
+>             const notaActual = app.vault.getAbstractFileByPath(dv.current().file.path);
+>             const lns = (await app.vault.read(notaActual)).split("\\n");
+>             let textArr = []; let capture = false;
+>             for(let i=0; i<lns.length; i++){
+>                 if(lns[i].includes("🗣️ Comentario el " + editingDate)) { capture = true; continue; }
+>                 if(capture) {
+>                     if(lns[i].includes("🗣️") || !lns[i].trim().startsWith(">")) break;
+>                     let txt = lns[i].replace(/^>\\s?/, "");
+>                     if (txt.includes("<button")) {
+>                         txt = txt.replace(/<button.*<\\/button>/, "").trim();
+>                     }
+>                     if (txt) textArr.push(txt);
+>                 }
+>             }
+>             input.value = textArr.join("\\n").trim();
+>             input.focus();
+>             input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+>         };
+>     });
+> }, 1000);
 > ${bt3}
 `;
 
         try {
             await this.app.vault.create(filePath, content);
             new Notice(`✅ Tarea creada: ${name}`);
+        } catch (e: any) {
+            new Notice(`❌ Error al crear la nota: ${e.message}`);
+            console.error("Error al crear la nota:", e);
+        }
+    }
+
+    async pullUpdatesFromN8n() {
+        try {
+            new Notice("🔄 Buscando actualizaciones en Google Tasks...");
+            const response = await requestUrl({
+                url: "https://n8n.eainfospa.cl/webhook/pull-gtasks",
+                method: "GET"
+            });
+            
+            let tasksFromGoogle = [];
+            try {
+                tasksFromGoogle = JSON.parse(response.text);
+                if (!Array.isArray(tasksFromGoogle)) {
+                    if (tasksFromGoogle && typeof tasksFromGoogle === 'object') {
+                        // If n8n returned a single object, wrap it in an array
+                        tasksFromGoogle = [tasksFromGoogle];
+                    } else {
+                        new Notice("❌ Error: n8n no devolvió una lista de tareas.");
+                        return;
+                    }
+                }
+            } catch(e) {
+                new Notice("❌ Error: La respuesta de n8n no es un JSON válido.");
+                return;
+            }
+            
+            const files = this.app.vault.getMarkdownFiles();
+            let updatedCount = 0;
+            
+            for (const file of files) {
+                const cache = this.app.metadataCache.getFileCache(file);
+                const gId = cache?.frontmatter?.google_task_id;
+                
+                if (gId) {
+                    const gTask = tasksFromGoogle.find((t: any) => t.id === gId);
+                    
+                    if (gTask) {
+                        if (gTask.deleted) {
+                            await this.app.vault.trash(file, true);
+                            updatedCount++;
+                            continue;
+                        }
+                        
+                        let needsUpdate = false;
+                        await this.app.fileManager.processFrontMatter(file, (fm) => {
+                            if (gTask.status === "completed" && fm.status !== "Completada") {
+                                fm.status = "Completada";
+                                needsUpdate = true;
+                            } else if (gTask.status === "needsAction" && fm.status === "Completada") {
+                                fm.status = "To do";
+                                needsUpdate = true;
+                            }
+                            
+                            if (gTask.due) {
+                                // Google Tasks API NO soporta horas, siempre devuelve 00:00:00.000Z
+                                // Comparamos solo la fecha (YYYY-MM-DD) para no sobreescribir la hora local
+                                const gDateOnly = gTask.due.substring(0, 10);
+                                const localDateOnly = fm.due ? fm.due.substring(0, 10) : "";
+                                
+                                if (localDateOnly !== gDateOnly) {
+                                    fm.due = gDateOnly + "T00:00"; // Se cambió la fecha en Google, reseteamos a 00:00
+                                    needsUpdate = true;
+                                }
+                            }
+                        });
+                        
+                        if (needsUpdate) updatedCount++;
+                    }
+                }
+            }
+            
+            if (updatedCount > 0) {
+                new Notice(`✅ Sincronización completa. ${updatedCount} tareas actualizadas.`);
+            } else {
+                new Notice("✅ Todo está al día.");
+            }
+            
         } catch (e) {
-            new Notice("❌ Error al crear la nota.");
+            console.error(e);
+            new Notice("❌ Error de red al intentar sincronizar con n8n.");
         }
     }
 }
-
